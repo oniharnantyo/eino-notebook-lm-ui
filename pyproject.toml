@@ -1,0 +1,11 @@
+[project]
+name = "eino-notebook-ui"
+version = "0.1.0"
+description = "NotebookLM clone with Streamlit"
+requires-python = ">=3.14"
+dependencies = [
+    "streamlit>=1.40.0",
+    "requests>=2.31.0",
+    "python-dotenv>=1.0.0",
+    "watchdog>=6.0.0",
+]
