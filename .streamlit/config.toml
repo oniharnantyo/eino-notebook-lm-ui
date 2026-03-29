@@ -17,4 +17,3 @@ font = "sans serif"
 
 [client]
 showErrorDetails = true
-maxUploadSize = 200
