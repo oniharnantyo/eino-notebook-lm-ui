@@ -1,6 +1,8 @@
 """Notebook workspace - chat interface with source sidebar."""
 
+import json
 import streamlit as st
+import streamlit.components.v1 as components
 from eino_notebook_ui.utils.state import (
     get_current_notebook_id,
     get_chat_response_id,
@@ -16,9 +18,13 @@ from eino_notebook_ui.utils.state import (
     show_delete_source_confirmation,
     get_delete_source_id,
     clear_delete_source_confirmation,
+    show_mindmap_dialog,
+    get_view_mindmap_id,
+    hide_mindmap_dialog,
 )
 from eino_notebook_ui.utils.data import get_notebook_by_id, add_source_to_notebook, delete_notebook, get_source_by_id, delete_source, get_source_icon_for_display, load_conversations
 from eino_notebook_ui.utils.chat_api import send_chat, get_response_id
+from eino_notebook_ui.utils import api
 
 
 # CSS and JS for resizable sidebar
@@ -125,7 +131,6 @@ _RESIZABLE_SIDEBAR = """
 })();
 </script>
 """
-
 
 def show():
     """Display the notebook workspace with sidebar and chat interface."""
@@ -298,6 +303,11 @@ def show():
 
         st.divider()
 
+        # Creator panel with mindmap feature
+        _show_creator_panel(notebook_id, sources)
+
+        st.divider()
+
         # Notebook settings
         st.subheader(":material/settings: Notebook Settings")
 
@@ -337,6 +347,11 @@ def show():
     if delete_source_id:
         _show_delete_confirmation_dialog(notebook_id)
 
+    # Show Mindmap dialog if triggered
+    view_mindmap_id = get_view_mindmap_id()
+    if view_mindmap_id:
+        _show_mindmap_dialog(notebook_id, view_mindmap_id)
+
     # Load conversation history if not already loaded
     if "conversations_loaded" not in st.session_state:
         st.session_state.conversations_loaded = {}
@@ -368,7 +383,7 @@ def show():
         # Mark as loaded
         st.session_state.conversations_loaded[notebook_id] = True
 
-    # Main chat interface
+    # Main content area: just chat interface (full width)
     _show_chat_interface(notebook_id, sources, notebook)
 
 
@@ -577,6 +592,278 @@ def _show_delete_confirmation_dialog(notebook_id: str) -> None:
                 st.error("Failed to delete source")
                 clear_delete_source_confirmation()
                 st.rerun()
+
+
+def _show_creator_panel(notebook_id: str, sources: list) -> None:
+    """Display the Creator panel with mindmap generation and list.
+
+    Args:
+        notebook_id: UUID of the notebook
+        sources: List of source dicts in the notebook
+    """
+    st.subheader("Creator")
+
+    # Mindmap generation button
+    selected_source_ids = get_selected_sources(notebook_id)
+    selected_count = len(selected_source_ids)
+
+    # Get only usable sources (not pending, processing, or failed)
+    usable_source_ids = {
+        s["id"] for s in sources
+        if s["id"] in selected_source_ids
+        and s.get("status", "unknown") not in ("pending", "processing", "failed")
+    }
+
+    # Disable button if no usable sources selected
+    can_generate = len(usable_source_ids) > 0
+
+    if st.button(
+        ":material/account_tree: Mindmap",
+        use_container_width=True,
+        disabled=not can_generate,
+        help="Generate mindmap from selected sources" if can_generate else "Select at least one completed source to generate mindmap"
+    ):
+        with st.spinner("Generating mindmap..."):
+            try:
+                result = api.create_mindmap(
+                    notebook_id=notebook_id,
+                    source_ids=list(usable_source_ids),
+                    title="Mindmap"
+                )
+                st.toast(f"Mindmap generation started!", icon=":material/check_circle:")
+                st.rerun()
+            except Exception as e:
+                st.error(f"Failed to generate mindmap: {e}")
+
+    st.divider()
+
+    # Load mindmap artifacts
+    try:
+        artifacts_data = api.list_artifacts(
+            notebook_id=notebook_id,
+            artifact_type="mindmap",
+            limit=20
+        )
+        artifacts = artifacts_data.get("artifacts", [])
+    except Exception as e:
+        st.error(f"Failed to load mindmaps: {e}")
+        artifacts = []
+
+    if artifacts:
+        col_title, col_refresh = st.columns([9.5, 1.5], vertical_alignment="center", width="stretch")
+        with col_title:
+            st.caption("Generated Content")
+        with col_refresh:
+            if st.button(":material/refresh:", key="refresh_artifacts", help="Refresh list"):
+                api.clear_artifacts_cache()
+                st.rerun()
+
+        for artifact in artifacts:
+            artifact_id = artifact["id"]
+            status = artifact.get("status", "unknown")
+            title = artifact.get("title", "Mindmap")
+            created_at = artifact.get("created_at", "")
+
+            # Status icon and text
+            status_info = {
+                "pending": ("⏳", "Waiting to process"),
+                "processing": ("🔄", "Processing..."),
+                "completed": ("✅", "Completed"),
+                "failed": ("❌", "Failed")
+            }.get(status, ("❓", "Unknown"))
+
+            status_icon, status_text = status_info
+
+            # Container for each mindmap item
+            with st.container(border=True):
+                # Title row with status and refresh
+                col_status, col_title, col_view = st.columns([0.5, 6, 1], vertical_alignment="center")
+
+                with col_status:
+                    st.caption(status_icon)
+
+                with col_title:
+                    st.caption(f"**{title}**")
+                    if created_at:
+                        st.caption(api.format_datetime(created_at), help=status_text)
+
+                with col_view:
+                    # Only show view button for completed mindmaps
+                    if status == "completed":
+                        if st.button(":material/visibility:", key=f"view_mindmap_{artifact_id}", help="View mindmap"):
+                            show_mindmap_dialog(artifact_id)
+                            st.rerun()
+    else:
+        st.info(":material/info: No mindmaps generated yet.\n\nSelect sources and click Mindmap to create one.")
+
+
+@st.dialog("Mindmap", width="large")
+def _show_mindmap_dialog(notebook_id: str, artifact_id: str) -> None:
+    """Show the mindmap visualization dialog.
+
+    Args:
+        notebook_id: UUID of the notebook
+        artifact_id: UUID of the mindmap artifact to view
+    """
+    view_mindmap_id = get_view_mindmap_id()
+
+    # Only show dialog if we have an artifact to view
+    if not view_mindmap_id or view_mindmap_id != artifact_id:
+        return
+
+    # Fetch artifact details
+    artifact = api.get_artifact_by_id(notebook_id, artifact_id)
+
+    if not artifact:
+        st.error("Mindmap not found")
+        hide_mindmap_dialog()
+        return
+
+    # Check if mindmap is completed
+    status = artifact.get("status", "unknown")
+    if status != "completed":
+        st.warning(f":material/hourglass_empty: Mindmap is not ready yet. Status: **{status}**")
+        if st.button("Close", use_container_width=True, key="close_mindmap_pending"):
+            hide_mindmap_dialog()
+            st.rerun()
+        return
+
+    # Parse mindmap content
+    content_str = artifact.get("content", "")
+    if not content_str:
+        st.error("No content available for this mindmap")
+        if st.button("Close", use_container_width=True, key="close_mindmap_no_content"):
+            hide_mindmap_dialog()
+            st.rerun()
+        return
+
+    try:
+        import json
+        content = json.loads(content_str)
+    except json.JSONDecodeError:
+        st.error("Failed to parse mindmap content")
+        if st.button("Close", use_container_width=True, key="close_mindmap_parse_error"):
+            hide_mindmap_dialog()
+            st.rerun()
+        return
+
+    st.divider()
+
+    # Create interactive network graph using Pyvis
+    try:
+        from pyvis.network import Network
+        import tempfile
+        import os
+
+        # Create a temporary file for the HTML
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".html", delete=False) as tmp_file:
+            tmp_path = tmp_file.name
+
+        # Initialize the network
+        net = Network(
+            height="500px",
+            width="100%",
+            bgcolor="#ffffff",
+            font_color="#000000",
+            directed=True,
+            cdn_resources="in_line"  # Use inline resources for standalone HTML
+        )
+
+        # Set hierarchical left-to-right layout
+        net.set_options("""
+        {
+          "layout": {
+            "hierarchical": {
+              "enabled": true,
+              "direction": "LR",
+              "sortMethod": "directed",
+              "levelSeparation": 200,
+              "nodeSpacing": 80,
+              "blockShifting": true,
+              "edgeMinimization": true,
+              "parentCentralization": true
+            }
+          },
+          "physics": {
+            "enabled": false
+          },
+          "edges": {
+            "smooth": {
+              "type": "cubicBezier",
+              "forceDirection": "horizontal",
+              "roundness": 0.4
+            },
+            "arrows": {
+              "to": {
+                "enabled": false
+              }
+            }
+          }
+        }
+        """)
+
+        # Recursive function to add nodes and edges from mindmap structure
+        def add_mindmap_nodes(node, parent_id=None):
+            """Add nodes and edges from mindmap structure to the network.
+
+            Args:
+                node: Current node dict with id, label, summary, children
+                parent_id: ID of parent node for edge creation
+            """
+            node_id = node.get("id", "unknown")
+            label = node.get("label", "Untitled")
+            summary = node.get("summary", "")
+
+            # Create title with summary as tooltip
+            title = summary if summary else label
+
+            # Add node to network
+            net.add_node(
+                node_id,
+                label=label,
+                title=title,
+                color="#4CAF50" if not parent_id else "#2196F3",  # Green for root, blue for children
+                size=25 if not parent_id else 15
+            )
+
+            # Add edge from parent if exists
+            if parent_id:
+                net.add_edge(parent_id, node_id)
+
+            # Recursively add children
+            for child in node.get("children", []):
+                add_mindmap_nodes(child, node_id)
+
+        # Build the network from mindmap content
+        add_mindmap_nodes(content)
+
+        # Save to HTML file
+        net.save_graph(tmp_path)
+
+        # Read and display the HTML
+        with open(tmp_path, "r", encoding="utf-8") as f:
+            html_content = f.read()
+
+        # Display in Streamlit
+        components.html(html_content, height=550, scrolling=True)
+
+        # Clean up temp file
+        try:
+            os.unlink(tmp_path)
+        except:
+            pass
+
+    except ImportError:
+        st.error(":material/warning: Pyvis library not installed. Please run: pip install pyvis")
+    except Exception as e:
+        st.error(f"Failed to render mindmap: {e}")
+
+    st.divider()
+
+    # Close button
+    if st.button("Close", use_container_width=True, key="close_mindmap"):
+        hide_mindmap_dialog()
+        st.rerun()
 
 
 def _show_chat_interface(notebook_id: str, sources: list, notebook: dict):

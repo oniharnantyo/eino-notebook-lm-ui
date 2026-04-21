@@ -676,3 +676,135 @@ def delete_source(notebook_id: str, source_id: str) -> bool:
 
     clear_sources_cache()
     return True
+
+
+# ============================================================================
+# Mindmap Artifacts API
+# ============================================================================
+
+def create_mindmap(
+    notebook_id: str,
+    source_ids: list[str],
+    title: str | None = None
+) -> dict[str, Any]:
+    """Generate a mindmap from selected sources.
+
+    Args:
+        notebook_id: UUID of the notebook
+        source_ids: List of source IDs to include in the mindmap (min 1)
+        title: Optional title for the mindmap (defaults to "Mindmap")
+
+    Returns:
+        API response with artifact_id, status, and created_at:
+        {
+            "artifact_id": "uuid",
+            "status": "pending",
+            "created_at": "2024-03-29T11:30:00Z"
+        }
+
+    Raises:
+        ValueError: If source_ids is empty
+        requests.HTTPError: If API request fails
+    """
+    if not source_ids:
+        raise ValueError("At least one source_id must be provided")
+
+    session = get_api_session()
+    payload = {
+        "source_ids": source_ids,
+        "title": title or "Mindmap"
+    }
+
+    config = _get_request_config()
+    response = session.post(
+        f"{session.base_url}/notebooks/{notebook_id}/mindmap",
+        json=payload,
+        **config
+    )
+    try:
+        response.raise_for_status()
+    except requests.HTTPError as e:
+        st.error(_extract_error_message(e))
+        raise
+
+    # Clear artifacts cache to ensure new artifact appears
+    list_artifacts.clear()
+    return response.json()
+
+
+@st.cache_data(ttl=int(_get_env("EINO_CACHE_TTL", "5")) * 60)
+def list_artifacts(
+    notebook_id: str,
+    artifact_type: str | None = None,
+    status: str | None = None,
+    page: int = 1,
+    limit: int = 10
+) -> dict[str, Any]:
+    """Fetch artifacts for a notebook from the API.
+
+    Args:
+        notebook_id: UUID of the notebook
+        artifact_type: Optional filter by type (mindmap, podcast, slides)
+        status: Optional filter by status (pending, processing, completed, failed)
+        page: Page number for pagination (default: 1)
+        limit: Number of items per page (default: 10, max: 100)
+
+    Returns:
+        API response dict with artifacts list and pagination metadata:
+        {
+            "artifacts": [...],
+            "total": 25,
+            "page": 1,
+            "limit": 10,
+            "total_pages": 3
+        }
+    """
+    session = get_api_session()
+    params = {"page": page, "limit": min(limit, 100)}
+
+    if artifact_type:
+        params["type"] = artifact_type
+    if status:
+        params["status"] = status
+
+    config = _get_request_config()
+    response = session.get(
+        f"{session.base_url}/notebooks/{notebook_id}/artifacts",
+        params=params,
+        **config
+    )
+    response.raise_for_status()
+    return response.json()
+
+
+def clear_artifacts_cache():
+    """Clear the artifacts cache."""
+    list_artifacts.clear()
+
+
+def get_artifact_by_id(notebook_id: str, artifact_id: str) -> dict[str, Any] | None:
+    """Fetch a single artifact by ID.
+
+    Args:
+        notebook_id: UUID of the notebook
+        artifact_id: UUID of the artifact
+
+    Returns:
+        Artifact object with keys: id, notebook_id, title, type, status,
+        format, content, source_ids, metadata, error, created_at, updated_at.
+        Returns None if not found (404).
+    """
+    session = get_api_session()
+
+    try:
+        config = _get_request_config()
+        response = session.get(
+            f"{session.base_url}/notebooks/{notebook_id}/artifacts/{artifact_id}",
+            **config
+        )
+        response.raise_for_status()
+        return response.json()
+    except requests.HTTPError as e:
+        if e.response.status_code == 404:
+            return None
+        raise

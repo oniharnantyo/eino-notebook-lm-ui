@@ -49,6 +49,10 @@ def init_session_state():
     if "delete_source_id" not in st.session_state:
         st.session_state.delete_source_id = None
 
+    # View mindmap dialog - track which mindmap artifact to view
+    if "view_mindmap_id" not in st.session_state:
+        st.session_state.view_mindmap_id = None
+
 
 def get_selected_sources(notebook_id: str) -> set:
     """Get the set of selected source IDs for a notebook.
@@ -310,3 +314,30 @@ def get_current_notebook_id_from_url() -> str | None:
     if query_params.get("page") == "workspace":
         return query_params.get("notebook_id")
     return None
+
+
+# ============================================================================
+# Mindmap Dialog State Management
+# ============================================================================
+
+def show_mindmap_dialog(artifact_id: str) -> None:
+    """Show the mindmap visualization dialog for a specific artifact.
+
+    Args:
+        artifact_id: UUID of the mindmap artifact to view
+    """
+    st.session_state.view_mindmap_id = artifact_id
+
+
+def hide_mindmap_dialog() -> None:
+    """Hide the mindmap visualization dialog."""
+    st.session_state.view_mindmap_id = None
+
+
+def get_view_mindmap_id() -> str | None:
+    """Get the ID of the mindmap artifact currently being viewed.
+
+    Returns:
+        Artifact ID or None if no mindmap is being viewed
+    """
+    return st.session_state.get("view_mindmap_id")
